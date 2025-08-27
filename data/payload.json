@@ -1,0 +1,25 @@
+{
+  "court_district": "Southern District of Florida",
+  "court_division": "Fort Lauderdale Division",
+
+  "motion_calendar_date": "July 17, 2025",
+  "petition_date": "June 9, 2025",
+
+  "debtor_name": "Nick Frazier",
+  "dismissed_case_number": "24-16789-PDR",
+  "dismissal_date": "January 16, 2025",
+  "case_no": "25-12345-PDR",
+  "chapter": "13",
+
+  "dismissal_reason": "the Trustee denied confirmation of the Chapter 13 plan after missed payments",
+  "change_in_circum": "Debtor obtained full-time employment and reduced expenses",
+
+  "docket_entry_no": "21",
+  "trustees_reason": "because the Trustee had beef with the Chapter 13 plan"
+
+}
+
+
+
+
+
