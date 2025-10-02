@@ -1,83 +1,33 @@
 # fill_motion.py
-# Run (VS Code terminal):
-#   py -m pip install docxtpl jinja2 python-dateutil pywin32
+# Run:
+#   py -m pip install docxtpl jinja2 python-dateutil python-docx pywin32
 #   py fill_motion.py
-#
-# Template placeholders SUPPORTED in your DOCX:
-#   {{ CourtDistrict }}
-#   {{ CourtDivision }}
-#   {{ CourtType }}               # (kept for backward compatibility)
-#   {{ MotionCalendarDate }}
-#   {{ PetitionDate }}
-#   {{ PetitionDatePlus30 }}
-#   {{ DebtorName }}
-#   {{ DismissedCaseNumber }}
-#   {{ DismissalDate }}
-#   {{ CaseNumber }}
-#   {{ DismissalReason }}
-#   {{ ChangeInCircum }}
-#   {{ ChapterNumber }}
-#   {{ DocketEntryNo }}
-#   {{ TrusteesReason }}
 
 from pathlib import Path
 from zipfile import ZipFile
-import json, subprocess, shutil, sys, re
+import json, sys, re
 from datetime import date, timedelta
 from dateutil.parser import parse
 from docxtpl import DocxTemplate
+from docx_utils import insert_expedited_box, expand_marker_into_continuing_list, SEQ_MARK
 
 BASE_DIR = Path(__file__).parent.resolve()
 DATAFILE = BASE_DIR / "data" / "payload.json"
 OUT_DIR  = BASE_DIR / "out"
 
-# Your template(s). .doc files will be auto-converted to .docx via Word COM if available.
 TEMPLATE_CANDIDATES = [
-    BASE_DIR / "templates" / "Motion to Extend Fillable.docx",
-    BASE_DIR / "templates" / "Motion_to_Extend_Fillable.docx",
-    BASE_DIR / "templates" / "Motion to Ex. Stay Temp.docx",
-    BASE_DIR / "templates" / "Motion_to_Ex_Stay_Temp.docx",
-    BASE_DIR / "templates" / "Motion to Extend Fillable.doc",
-    BASE_DIR / "templates" / "Motion_to_Extend_Fillable.doc",
-    BASE_DIR / "templates" / "Motion to Ex. Stay Temp.doc",
-    BASE_DIR / "templates" / "Motion_to_Ex_Stay_Temp.doc",
+    BASE_DIR / "templates" / "Expedited Motion to IMPOSE Auto Stay Temp.docx",
 ]
 
-OUTPUT_BASENAME = "Motion_to_Extend_Fillable_FILLED"
-
-EXPECTED_KEYS = [
-    "CourtDistrict",
-    "CourtDivision",
-    "CourtType",
-    "MotionCalendarDate",
-    "PetitionDate",
-    "PetitionDatePlus30",
-    "DebtorName",
-    "DismissedCaseNumber",
-    "DismissalDate",
-    "CaseNumber",
-    "DismissalReason",
-    "ChangeInCircum",
-    "ChapterNumber",
-    "DocketEntryNo",
-    "TrusteesReason",
-]
+OUTPUT_BASENAME = "Expedited_Motion_to_Impose_Auto_Stay_FILLED"
 
 # ---------- helpers ----------
-
 def load_payload() -> dict:
-    if not DATAFILE.exists():
-        raise SystemExit(f"Data file not found: {DATAFILE}")
-    try:
-        return json.loads(DATAFILE.read_text(encoding="utf-8"))
-    except Exception as e:
-        raise SystemExit(f"Failed to read JSON at {DATAFILE}: {e}")
+    return json.loads(DATAFILE.read_text(encoding="utf-8"))
 
 def parse_date(dt_like) -> date | None:
-    if not dt_like:
-        return None
     try:
-        return parse(str(dt_like)).date()
+        return parse(str(dt_like)).date() if dt_like else None
     except Exception:
         return None
 
@@ -91,214 +41,146 @@ def fmt_long(dt_like) -> str:
         return ""
 
 def ensure_docx_template() -> Path:
-    """Find template; if it's .doc, try to convert to .docx via Word COM."""
     for p in TEMPLATE_CANDIDATES:
         if p.exists():
-            if p.suffix.lower() == ".docx":
-                return p
-            docx_out = p.with_suffix(".docx")
-            if convert_doc_to_docx(p, docx_out) and docx_out.exists():
-                return docx_out
-            raise SystemExit(
-                f"Template is .doc and automatic conversion failed.\n"
-                f"Open in Word and Save As .docx, then re-run.\nProblem file: {p}"
-            )
-    raise SystemExit("Template not found. Tried:\n  " + "\n  ".join(str(x) for x in TEMPLATE_CANDIDATES))
-
-def convert_doc_to_docx(doc_path: Path, out_path: Path) -> bool:
-    try:
-        import win32com.client as win32
-    except Exception:
-        return False
-    try:
-        word = win32.gencache.EnsureDispatch("Word.Application")
-        word.Visible = False
-        doc = word.Documents.Open(str(doc_path.resolve()))
-        # wdFormatXMLDocument = 12
-        doc.SaveAs(str(out_path.resolve()), FileFormat=12)
-        doc.Close(False)
-        word.Quit()
-        return True
-    except Exception:
-        try:
-            word.Quit()
-        except Exception:
-            pass
-        return False
-
-def convert_to_pdf_wordcom(docx_path: Path) -> Path | None:
-    try:
-        import win32com.client as win32
-    except Exception:
-        return None
-    pdf_path = docx_path.with_suffix(".pdf")
-    word = win32.gencache.EnsureDispatch("Word.Application")
-    word.Visible = False
-    doc = word.Documents.Open(str(docx_path.resolve()))
-    # wdExportFormatPDF = 17
-    doc.ExportAsFixedFormat(str(pdf_path.resolve()), 17)
-    doc.Close(False)
-    word.Quit()
-    return pdf_path
-
-def convert_to_pdf_libreoffice(docx_path: Path) -> Path | None:
-    if not shutil.which("soffice"):
-        return None
-    subprocess.run([
-        "soffice", "--headless", "--convert-to", "pdf",
-        "--outdir", str(OUT_DIR), str(docx_path)
-    ], check=True)
-    return docx_path.with_suffix(".pdf")
-
-def convert_to_pdf(docx_path: Path) -> Path:
-    pdf = convert_to_pdf_wordcom(docx_path) or convert_to_pdf_libreoffice(docx_path)
-    if not pdf or not pdf.exists():
-        raise SystemExit(
-            "Could not convert to PDF. Install MS Word + pywin32 or LibreOffice (soffice on PATH)."
-        )
-    return pdf
-
-def docx_xml(path: Path) -> str:
-    try:
-        with ZipFile(path, "r") as z:
-            return z.read("word/document.xml").decode("utf-8", errors="ignore")
-    except Exception:
-        return ""
+            return p
+    raise SystemExit("Template not found.")
 
 def warn_unresolved_placeholders(docx_path: Path):
-    """After render, warn if any '{{...}}' leftovers remain."""
-    xml = docx_xml(docx_path)
+    with ZipFile(docx_path, "r") as z:
+        xml = z.read("word/document.xml").decode("utf-8", errors="ignore")
     leftovers = re.findall(r"{{[^}]+}}", xml)
     if leftovers:
-        print("\nWARNING: Unresolved placeholders still in output:")
+        print("\nWARNING: Unresolved placeholders:")
         for tok in leftovers:
             print("  -", tok)
-        print("Check spelling/case in the template and context keys above.\n")
 
-# ---------- context build ----------
+def ordinal_word(n: int) -> str:
+    return {
+        1: "First", 2: "Second", 3: "Third", 4: "Fourth", 5: "Fifth",
+        6: "Sixth", 7: "Seventh", 8: "Eighth", 9: "Ninth", 10: "Tenth"
+    }.get(n, f"{n}th")
 
-def _parse_district_division_from_court_type(ct: str) -> tuple[str, str]:
-    """Best-effort parser for e.g. 'Southern District of Florida Fort Lauderdale Division'."""
-    if not ct:
-        return "", ""
-    ct_u = ct.upper()
-    # District like 'SOUTHERN DISTRICT OF FLORIDA'
-    m_dist = re.search(r'([A-Z ]*DISTRICT OF [A-Z ]+)', ct_u)
-    district = (m_dist.group(1).strip() if m_dist else "").strip()
-    # Division like 'FORT LAUDERDALE' --> add ' DIVISION'
-    m_div = re.search(r'([A-Z ]+?)\s+DIVISION', ct_u)
-    division_core = (m_div.group(1).strip() if m_div else "")
-    division = (division_core + " DIVISION").strip() if division_core else ""
-    return district, division
+def _normalize_list(val):
+    if val is None:
+        return []
+    if isinstance(val, str):
+        s = val.strip()
+        return [s] if s else []
+    return [str(x).strip() for x in val if x and str(x).strip()]
 
+def compose_facts_lines(ai: dict) -> list[str]:
+    facts = []
+    # prior dismissed cases
+    for idx, c in enumerate(ai.get("dismissed_cases", []), start=1):
+        line = (
+            f"Case No.: {c.get('number','')} (the “{ordinal_word(idx)} Case”), "
+            f"was filed on {fmt_long(c.get('filed_on'))}, "
+            f"and was dismissed on {fmt_long(c.get('dismissed_on'))} "
+            f"(Dkt. No. {c.get('docket_no','')}) {c.get('trustees_reason','')}."
+        )
+        facts.append(line)
+
+    # reasons / change / explanations (each supports str or list[str])
+    facts.extend(_normalize_list(ai.get("dismissed_reasons")))
+    facts.extend(_normalize_list(ai.get("change_in_circum")))
+    facts.extend(_normalize_list(ai.get("additional_explanations")))
+    return facts
+
+# ---------- context ----------
 def build_context(ai: dict) -> dict:
-    # District / Division: prefer explicit fields; else try to parse from 'court_type'; else defaults.
-    district = (ai.get("court_district") or "").strip()
-    division = (ai.get("court_division")  or "").strip()
-    if not (district and division) and ai.get("court_type"):
-        d2, v2 = _parse_district_division_from_court_type(str(ai["court_type"]))
-        district = district or d2
-        division = division or v2
-    district = (district or "SOUTHERN DISTRICT OF FLORIDA").upper()
-    division = (division or "FORT LAUDERDALE DIVISION").upper()
-    court_type = f"{district} {division}"  # kept for any legacy {{ CourtType }} usage
+    # HEADER: uppercase | BODY: normal case
+    court_district_raw = ai.get("court_district") or ""
+    court_division_raw = ai.get("court_division") or ""
 
-    # Debtor uppercase
-    debtor = (ai.get("debtor_name") or "").upper()
+    petition_dt = parse_date(ai.get("petition_date"))
+    petition_str = fmt_long(petition_dt)
+    petition_plus30 = fmt_long(petition_dt + timedelta(days=30)) if petition_dt else ""
+    motion_cal = fmt_long(ai.get("motion_calendar_date"))
 
-    # Dates
-    motion_cal      = fmt_long(ai.get("motion_calendar_date"))
-    petition_dt_obj = parse_date(ai.get("petition_date"))
-    petition_str    = fmt_long(petition_dt_obj)
-    petition_plus30 = fmt_long(petition_dt_obj + timedelta(days=30) if petition_dt_obj else "")
-    dismissal_str   = fmt_long(ai.get("dismissal_date"))
+    expedited_flag = ai.get("expedited", False)
+    expedited_box = ""
+    if expedited_flag:
+        expedited_box = (
+            "An expedited hearing on this motion is requested because the Debtor had a prior case "
+            "dismissed within one year, and thus, this motion must be heard within the first 30 days "
+            "of this case. The Judge's next regular Chapter 13 Motion Calendar is beyond that period. "
+            f"Accordingly, a hearing date is requested on or before {petition_plus30}."
+        )
 
-    # Flexible sources
-    docket_no = (
-        ai.get("docket_entry_no")
-        or ai.get("docket_entry_number")
-        or ai.get("docket_no")
-        or ai.get("docket")
-        or ""
-    )
-    trustees_reason = (
-        ai.get("trustees_reason")
-        or ai.get("trustee_reason")
-        or ai.get("trustee_s_reason")
-        or ai.get("trustees_reason_text")
-        or ""
-    )
+    return {
+        # HEADER (UPPERCASE)
+        "CourtDistrict": court_district_raw.upper(),
+        "CourtDivision": court_division_raw.upper(),
 
-    ctx = {
-        "CourtDistrict":        district,
-        "CourtDivision":        division,
-        "CourtType":            court_type,
-        "MotionCalendarDate":   motion_cal,
-        "PetitionDate":         petition_str,
-        "PetitionDatePlus30":   petition_plus30,
-        "DebtorName":           debtor,
-        "DismissedCaseNumber":  ai.get("dismissed_case_number") or ai.get("dismissed_case_no") or "",
-        "DismissalDate":        dismissal_str,
-        "CaseNumber":           ai.get("case_no") or ai.get("case_number") or "",
-        "DismissalReason":      ai.get("dismissal_reason") or "",
-        "ChangeInCircum":       ai.get("change_in_circum") or ai.get("change_in_circumstances") or "",
-        "ChapterNumber":        str(ai.get("chapter") or ai.get("chapter_number") or "").strip(),
-        "DocketEntryNo":        str(docket_no).strip(),
-        "TrusteesReason":       str(trustees_reason).strip(),
+        # BODY (normal case)
+        "CourtDistrictBody": court_district_raw,
+        "CourtDivisionBody": court_division_raw,
+
+        "DebtorName": (ai.get("debtor_name") or "").upper(),
+        "CaseNumber": ai.get("case_no") or "",
+        "ChapterNumber": str(ai.get("chapter") or ""),
+        "MotionCalendarDate": motion_cal,
+        "PetitionDate": petition_str,
+        "PetitionDatePlus30": petition_plus30,
+        "NumberOfDismissed": str(len(ai.get("dismissed_cases", []))),
+        "Expedited": "EXPEDITED" if expedited_flag else "",
+        "ExpeditedTrue": expedited_box,
+
+        # dynamic list
+        "SequencedFacts": SEQ_MARK,
+        "_facts_lines": compose_facts_lines(ai),
     }
-    return ctx
-
-def debug_dump_context(ctx: dict):
-    print("\n--- Context to render ---")
-    for k in EXPECTED_KEYS:
-        print(f"{k}: {ctx.get(k, '')!r}")
-    print("-------------------------\n")
-    empties = [k for k in EXPECTED_KEYS if not (ctx.get(k) or "").strip()]
-    if empties:
-        print("NOTE: These expected fields are empty based on your JSON:")
-        for k in empties:
-            print("  -", k)
-        print("If any of these exist in the DOCX, they will render blank.\n")
 
 # ---------- render ----------
-
 def render_docx(template_docx: Path, ctx: dict, name_slug: str) -> Path:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out_docx = OUT_DIR / f"{name_slug}.docx"
-    if out_docx.exists():
-        out_docx.unlink()
+    facts_lines = ctx.pop("_facts_lines", [])
 
     doc = DocxTemplate(template_docx)
     doc.render(ctx)
     doc.save(out_docx)
+
+    # expand AFTER render so numbering continues from the marker paragraph
+    expand_marker_into_continuing_list(out_docx, facts_lines)
     warn_unresolved_placeholders(out_docx)
     return out_docx
 
+# ---------- main ----------
 def main():
     template = ensure_docx_template()
     ai_data  = load_payload()
     ctx      = build_context(ai_data)
-    debug_dump_context(ctx)
+    out_docx = render_docx(template, ctx, OUTPUT_BASENAME)
 
-    docx_path = render_docx(template, ctx, OUTPUT_BASENAME)
-    print("DOCX:", docx_path.resolve())
+    if ctx.get("ExpeditedTrue"):
+        try:
+            insert_expedited_box(out_docx, ctx["ExpeditedTrue"])
+        except Exception:
+            pass
 
-    pdf_path = convert_to_pdf(docx_path)
-    print("PDF: ", pdf_path.resolve())
-
-    # Keep only PDF (delete the intermediate DOCX)
-    try:
-        docx_path.unlink()
-        print("Deleted DOCX to keep only PDF:", docx_path.name)
-    except Exception as e:
-        print("NOTE: Could not delete DOCX:", e)
+    print("DOCX generated:", out_docx.resolve())
 
 if __name__ == "__main__":
-    try:
-        main()
-    except SystemExit as e:
-        print(e)
-        sys.exit(1)
+    main()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
